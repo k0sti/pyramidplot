@@ -19,6 +19,7 @@ pub struct Pyramid {
 }
 
 impl Pyramid {
+    /// `max_levels = 0` is treated as "uncapped cascade" (legacy shape); prefer > 0.
     pub fn new(n: usize, max_levels: usize) -> Self {
         Pyramid {
             levels: Vec::new(),
@@ -157,6 +158,20 @@ mod tests {
         assert_eq!(p.count(0), 4); // ring saturated at N
                                    // newest is the last sample pushed
         assert_eq!(p.newest(0).unwrap().mean, 5.0);
+    }
+
+    #[test]
+    fn cascade_after_l0_wraps_reads_modular_prev() {
+        let mut p = Pyramid::new(4, 4);
+        for v in 0..10 {
+            p.push(v as f64);
+        }
+        // tick=10 (trailing_zeros=1) cascades to L1 this push.
+        // L0 post-wrap: slots [8, 9, 6, 7], head=1. prev=L0[0]=8, curr=L0[1]=9.
+        let s = p.newest(1).unwrap();
+        assert_eq!(s.mean, 8.5);
+        assert_eq!(s.min, 8.0);
+        assert_eq!(s.max, 9.0);
     }
 
     #[test]
