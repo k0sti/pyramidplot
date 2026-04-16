@@ -1,5 +1,5 @@
 [workspace]
-members = ["pyramid-core"]
+members = ["pyramid-core", "fips-bridge"]
 resolver = "2"
 
 [workspace.package]
