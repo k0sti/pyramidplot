@@ -99,6 +99,78 @@ impl Pyramid {
             ring[self.heads[l]] = stats;
         }
     }
+
+    /// Build a display path. `dt` = sample interval (seconds).
+    /// `plot_width` = plot area width in pixels.
+    pub fn build_path(&self, dt: f64, plot_width: f64) -> Vec<PathPoint> {
+        if self.levels.is_empty() {
+            return Vec::new();
+        }
+
+        let max_age = self.estimated_max_age(dt);
+        let min_age = dt;
+        let log_ratio = (max_age / min_age).ln().max(1.0);
+
+        let mut result: Vec<PathPoint> = Vec::new();
+        let num_levels = self.levels.len();
+
+        for l in 0..num_levels {
+            let count = self.counts[l];
+            for k in 0..count {
+                let age = self.slot_age(l, k, dt);
+                if age <= 0.0 {
+                    continue;
+                }
+                let pixel_time = age * log_ratio / plot_width;
+                let l_opt_raw = (pixel_time / dt).log2().ceil();
+                let l_opt = l_opt_raw.max(0.0) as usize;
+                let l_opt = l_opt.min(num_levels - 1);
+                if l == l_opt {
+                    let idx = self.slot_index(l, k);
+                    result.push(PathPoint {
+                        age,
+                        stats: self.levels[l][idx],
+                        level: l as u32,
+                    });
+                }
+            }
+        }
+
+        result.sort_by(|a, b| b.age.partial_cmp(&a.age).unwrap());
+        result
+    }
+
+    fn estimated_max_age(&self, dt: f64) -> f64 {
+        let mut best: f64 = dt;
+        for l in 0..self.levels.len() {
+            let count = self.counts[l];
+            if count == 0 {
+                continue;
+            }
+            let oldest_k = 0usize; // k=0 is oldest
+            let age = self.slot_age(l, oldest_k, dt);
+            if age > best {
+                best = age;
+            }
+        }
+        best
+    }
+
+    /// Age of the k-th-oldest slot in tier `l`. k=0 oldest, k=count-1 newest.
+    fn slot_age(&self, l: usize, k: usize, dt: f64) -> f64 {
+        let period = 1u64 << l;
+        let head_age = ((self.tick % period) as f64 + period as f64 / 2.0) * dt;
+        let count = self.counts[l] as u64;
+        head_age + (count - 1 - k as u64) as f64 * period as f64 * dt
+    }
+
+    /// Ring buffer index of the k-th-oldest slot.
+    fn slot_index(&self, l: usize, k: usize) -> usize {
+        let count = self.counts[l];
+        let head = self.heads[l];
+        let n = self.levels[l].len();
+        (head + n + 1 - count + k) % n
+    }
 }
 
 #[cfg(test)]
@@ -182,5 +254,41 @@ mod tests {
         }
         // Without cap we'd cascade to L3; capped at max_levels-1 = 1
         assert_eq!(p.num_levels(), 2);
+    }
+
+    #[test]
+    fn build_path_empty_pyramid_returns_empty() {
+        let p = Pyramid::new(4, 8);
+        let path = p.build_path(1.0, 600.0);
+        assert!(path.is_empty());
+    }
+
+    #[test]
+    fn build_path_returns_oldest_first() {
+        let mut p = Pyramid::new(8, 8);
+        for v in [1.0, 2.0, 3.0, 4.0] {
+            p.push(v);
+        }
+        // Use a wide plot so log-x selection picks L0
+        let path = p.build_path(1.0, 10000.0);
+        assert!(!path.is_empty());
+        for w in path.windows(2) {
+            assert!(w[0].age >= w[1].age, "ages must be oldest-first");
+        }
+    }
+
+    #[test]
+    fn build_path_includes_only_finest_appropriate_tier_per_age() {
+        let mut p = Pyramid::new(8, 8);
+        for v in 0..32 {
+            p.push(v as f64);
+        }
+        // Narrow plot forces coarser tier selection
+        let path = p.build_path(1.0, 50.0);
+        assert!(!path.is_empty());
+        // No two points should have the same age (one tier per age slot)
+        let mut ages: Vec<f64> = path.iter().map(|p| p.age).collect();
+        ages.dedup();
+        assert_eq!(ages.len(), path.len(), "no duplicate ages allowed");
     }
 }
