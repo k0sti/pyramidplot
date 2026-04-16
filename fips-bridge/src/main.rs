@@ -34,6 +34,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let state = handlers::AppState {
         socket: Arc::new(socket),
     };
+    // MVP: permissive CORS for local frontend dev; tighten before any non-local deployment.
     let app = handlers::router(state).layer(CorsLayer::permissive());
 
     let listener = tokio::net::TcpListener::bind(cli.listen).await?;
