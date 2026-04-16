@@ -19,8 +19,8 @@ pub struct Pyramid {
 }
 
 impl Pyramid {
-    /// `max_levels = 0` is treated as "uncapped cascade" (legacy shape); prefer > 0.
     pub fn new(n: usize, max_levels: usize) -> Self {
+        assert!(max_levels > 0, "max_levels must be > 0");
         Pyramid {
             levels: Vec::new(),
             heads: Vec::new(),
@@ -37,11 +37,7 @@ impl Pyramid {
         self.tick += 1;
 
         let raw_depth = self.tick.trailing_zeros() as usize;
-        let depth = if self.max_levels > 0 {
-            raw_depth.min(self.max_levels - 1)
-        } else {
-            raw_depth
-        };
+        let depth = raw_depth.min(self.max_levels - 1);
 
         for l in 1..=depth {
             self.ensure_level(l);
@@ -161,16 +157,20 @@ impl Pyramid {
     }
 
     /// Age of the k-th-oldest slot in tier `l`. k=0 oldest, k=count-1 newest.
+    /// Precondition: tier has at least one sample and k < count.
     fn slot_age(&self, l: usize, k: usize, dt: f64) -> f64 {
+        let count = self.counts[l];
+        debug_assert!(count > 0 && k < count, "slot_age out of range");
         let period = 1u64 << l;
         let head_age = ((self.tick % period) as f64 + period as f64 / 2.0) * dt;
-        let count = self.counts[l] as u64;
-        head_age + (count - 1 - k as u64) as f64 * period as f64 * dt
+        head_age + (count as u64 - 1 - k as u64) as f64 * period as f64 * dt
     }
 
     /// Ring buffer index of the k-th-oldest slot.
+    /// Precondition: tier has at least one sample and k < count.
     fn slot_index(&self, l: usize, k: usize) -> usize {
         let count = self.counts[l];
+        debug_assert!(count > 0 && k < count, "slot_index out of range");
         let head = self.heads[l];
         let n = self.levels[l].len();
         (head + n + 1 - count + k) % n
