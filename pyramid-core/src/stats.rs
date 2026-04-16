@@ -10,7 +10,12 @@ pub struct Stats {
 
 impl Stats {
     pub fn from_sample(v: f64) -> Self {
-        Stats { mean: v, min: v, max: v, m2: 0.0 }
+        Stats {
+            mean: v,
+            min: v,
+            max: v,
+            m2: 0.0,
+        }
     }
 
     pub fn merge(a: &Stats, b: &Stats, n: u64) -> Self {
@@ -65,7 +70,12 @@ mod tests {
 
     #[test]
     fn variance_divides_m2_by_2_to_the_level() {
-        let s = Stats { mean: 0.0, min: 0.0, max: 0.0, m2: 8.0 };
+        let s = Stats {
+            mean: 0.0,
+            min: 0.0,
+            max: 0.0,
+            m2: 8.0,
+        };
         assert_eq!(s.variance(0), 8.0);
         assert_eq!(s.variance(3), 1.0);
     }
