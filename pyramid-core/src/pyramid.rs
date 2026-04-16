@@ -136,7 +136,11 @@ impl Pyramid {
             }
         }
 
-        result.sort_by(|a, b| b.age.partial_cmp(&a.age).unwrap());
+        result.sort_by(|a, b| {
+            b.age
+                .partial_cmp(&a.age)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
         result
     }
 
