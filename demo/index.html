@@ -94,6 +94,7 @@
     font-variant-numeric: tabular-nums;
   }
   .desc { font-size: 12px; color: var(--muted); margin: 0; line-height: 1.4; min-height: 2.8em; }
+  .badge { font-size: 10px; padding: 1px 6px; border-radius: 3px; background: var(--grid); color: var(--muted); font-family: ui-monospace, monospace; }
 </style>
 </head>
 <body>
@@ -130,7 +131,7 @@
   <div class="controls">
     <div class="row">
       <label>X axis <input type="range" id="alpha-x" min="0" max="100" value="100" step="1"><span class="muted" id="alpha-x-val">log</span></label>
-      <label>Y axis <input type="range" id="alpha-y" min="0" max="100" value="0" step="1"><span class="muted" id="alpha-y-val">linear</span></label>
+      <label>Y axis <input type="range" id="alpha-y" min="0" max="100" value="0" step="1"><span class="muted" id="alpha-y-val">linear</span> <span class="badge" id="y-func">log</span></label>
     </div>
     <div class="row">
       <label class="toggle"><input type="checkbox" id="min-max" checked> Min-max</label>
@@ -479,11 +480,12 @@ function makeGenerator(kind) {
 // ============================================================
 // Config + state
 // ============================================================
-const FIPS_BASE = 'http://127.0.0.1:8088';
+//const FIPS_BASE = 'http://127.0.0.1:8088';
+const FIPS_BASE = 'http://npub1vu597zwwq0j9jksuptc9u4wmhavykuk44djlq7xu90pesueu3rdsnm32ah.fips:8088';
 
 const SOURCE_DESCS = {
-  fips_mesh_size: 'Live estimated mesh size from the local FIPS daemon via the fips-bridge HTTP proxy (http://127.0.0.1:8088). Bootstraps the last 1 hour at 1 s granularity from /history, then polls /stats every 1 s with zero-order-hold. If the bridge is unreachable the last value persists.',
-  fips_mesh_size_24h: 'Same live source as the 1h variant but bootstraps the last 24 hours at 1 min granularity. Each minute sample is pushed 60 times to stretch onto the 1 s pyramid — the min-max band is artificially flat at sub-minute scales during the historical portion, and gets overwritten by real 1 s data within ~30 minutes of live polling. Tiers L6+ (≥1 min) remain faithful throughout.',
+  fips_mesh_size: 'Live estimated mesh size from FIPS-network (npub1vu597zwwq0j9jksuptc9u4wmhavykuk44djlq7xu90pesueu3rdsnm32ah.fips) via the fips-bridge HTTP proxy. Bootstraps the last 1 hour at 1 s granularity from /history, then polls /stats every 1 s with zero-order-hold. If the bridge is unreachable the last value persists.',
+  fips_mesh_size_24h: 'Same live FIPS-network source (npub1vu597zwwq0j9jksuptc9u4wmhavykuk44djlq7xu90pesueu3rdsnm32ah.fips) as the 1h variant but bootstraps the last 24 hours at 1 min granularity. Each minute sample is pushed 60 times to stretch onto the 1 s pyramid — the min-max band is artificially flat at sub-minute scales during the historical portion, and gets overwritten by real 1 s data within ~30 minutes of live polling. Tiers L6+ (≥1 min) remain faithful throughout.',
   asset_price: 'Simulated price with bull/bear cycles, flash crashes, and momentum spikes. Always positive, percentage-based moves. Models crypto or stock price behavior.',
   compound: 'Investment growing at a steady percentage rate with daily market noise. Always trending up — no bear markets, just compounding returns with occasional small bonuses. Models a long-term savings account or index fund.',
   bacteria: 'Colony starting from 10 cells, doubling roughly every 500 ticks. Pure exponential growth interrupted by random die-off events that kill 30–80% of the population, after which growth resumes from the survivors. The curve steepens visibly over time.',
@@ -515,6 +517,8 @@ let pyramid = new Pyramid(cfg.N);
 let gen = makeGenerator(cfg.source);
 let lastTickTime = performance.now();
 let chartStart = Date.now();
+let smoothedLiveY = null; // smoothed screen-space Y for the live value label
+let smoothedLiveVal = null; // smoothed numeric value for display
 
 // ============================================================
 // Rendering
@@ -821,6 +825,7 @@ function render() {
   //   all positive → true log(v)  — exponential growth becomes a straight line
   //   crosses zero → asinh(v/c)   — symmetric log, handles negatives gracefully
   let uNonlinY;
+  let yFuncName;
   if (yLoRaw >= 0) {
     // True log scale. Floor yLo to avoid log(0) singularity.
     const logFloor = Math.max(yLoRaw, yHiRaw * 1e-4, 1e-12);
@@ -828,6 +833,7 @@ function render() {
     const logHi = Math.log(yHiRaw);
     const logRange = logHi - logLo || 1;
     uNonlinY = v => (Math.log(Math.max(v, logFloor)) - logLo) / logRange;
+    yFuncName = 'log';
   } else {
     // Symmetric log via asinh for signed data
     const cY = Math.max(Math.abs(yLoRaw), Math.abs(yHiRaw), 1e-12) / 50;
@@ -835,7 +841,9 @@ function render() {
     const asinhHi = Math.asinh(yHiRaw / cY);
     const asinhRange = asinhHi - asinhLo || 1;
     uNonlinY = v => (Math.asinh(v / cY) - asinhLo) / asinhRange;
+    yFuncName = 'asinh';
   }
+  document.getElementById('y-func').textContent = yFuncName;
 
   const uY = v => (1 - aY) * uLinY(v) + aY * uNonlinY(v);
   const yToScreen = v => padT + plotH - uY(v) * plotH;
@@ -1027,6 +1035,42 @@ function render() {
   ctx.lineWidth = 1;
   ctx.strokeRect(padL + 0.5, padT + 0.5, plotW, plotH);
 
+  // Live value label: right edge of plot, tracks current value smoothly
+  if (pyramid.levels[0] && pyramid.levels[0].length > 0) {
+    const liveSlot = pyramid.levels[0][pyramid.heads[0]];
+    const liveVal = liveSlot.mean;
+    const targetY = yToScreen(liveVal);
+    // Smooth the display value (slow, for readable numbers)
+    const valAlpha = 0.02;
+    if (smoothedLiveVal === null) smoothedLiveVal = liveVal;
+    else smoothedLiveVal += (liveVal - smoothedLiveVal) * valAlpha;
+    // Smooth the screen position (slightly faster than value so it leads)
+    const posAlpha = 0.03;
+    if (smoothedLiveY === null) smoothedLiveY = targetY;
+    else smoothedLiveY += (targetY - smoothedLiveY) * posAlpha;
+    // Clamp within plot
+    const labelY = Math.max(padT + 6, Math.min(padT + plotH - 6, smoothedLiveY));
+    // Format smoothed value
+    const sv = smoothedLiveVal;
+    const absV = Math.abs(sv);
+    const valText = absV >= 1000 ? sv.toFixed(0)
+                  : absV >= 1 ? sv.toFixed(2)
+                  : absV >= 0.01 ? sv.toFixed(4)
+                  : sv.toExponential(2);
+    ctx.font = '11px ui-monospace, monospace';
+    const tw = ctx.measureText(valText).width;
+    const lx = padL + plotW - tw - 8;
+    // Semi-transparent background
+    const dark = matchMedia('(prefers-color-scheme: dark)').matches;
+    ctx.fillStyle = dark ? 'rgba(26,26,24,0.8)' : 'rgba(255,255,255,0.85)';
+    ctx.fillRect(lx - 4, labelY - 7, tw + 8, 14);
+    // Value text
+    ctx.fillStyle = cssVar('--accent');
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(valText, lx, labelY);
+  }
+
   // Stats line
   const totalSlots = pyramid.totalSlots();
   const bytes = totalSlots * 32;
@@ -1175,6 +1219,8 @@ function reset() {
   gen = makeGenerator(cfg.source);
   lastTickTime = performance.now();
   chartStart = Date.now();
+  smoothedLiveY = null;
+  smoothedLiveVal = null;
 }
 
 function bindControls() {

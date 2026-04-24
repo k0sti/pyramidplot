@@ -1,0 +1,1238 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PyramidPlot</title>
+<style>
+  :root {
+    --bg: #faf9f5;
+    --panel: #ffffff;
+    --border: #e2dfd5;
+    --ink: #2a2a28;
+    --muted: #78756b;
+    --grid: #efece3;
+    --accent: #c49a3a;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #1a1a18;
+      --panel: #242421;
+      --border: #3a3832;
+      --ink: #e8e5dd;
+      --muted: #9a968a;
+      --grid: #2e2c27;
+      --accent: #d4af4f;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: system-ui, -apple-system, sans-serif;
+    background: var(--bg);
+    color: var(--ink);
+    font-size: 14px;
+    line-height: 1.5;
+  }
+  .wrap { max-width: 1100px; margin: 20px auto; padding: 0 20px; }
+  h1 { font-size: 17px; font-weight: 500; margin: 0 0 14px; }
+  canvas {
+    width: 100%;
+    height: 460px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    display: block;
+  }
+  .controls {
+    margin-top: 16px;
+    padding: 16px 18px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+  }
+  .row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 18px;
+    align-items: center;
+    margin-bottom: 12px;
+  }
+  .row:last-child { margin-bottom: 0; }
+  label {
+    font-size: 13px;
+    color: var(--ink);
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    white-space: nowrap;
+  }
+  label .muted { color: var(--muted); font-variant-numeric: tabular-nums; min-width: 52px; }
+  input[type="range"] { width: 130px; accent-color: var(--accent); }
+  select, button {
+    font-size: 13px;
+    padding: 5px 10px;
+    border: 1px solid var(--border);
+    background: var(--panel);
+    color: var(--ink);
+    border-radius: 4px;
+    cursor: pointer;
+    font-family: inherit;
+  }
+  button:hover { background: var(--grid); }
+  button.primary { background: var(--accent); color: #1a1a18; border-color: var(--accent); }
+  .toggle { cursor: pointer; user-select: none; }
+  .toggle input { margin: 0; accent-color: var(--accent); }
+  hr { border: none; border-top: 1px solid var(--border); margin: 10px 0; }
+  .stats {
+    margin-top: 10px;
+    padding-top: 10px;
+    border-top: 1px solid var(--border);
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 12px;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .desc { font-size: 12px; color: var(--muted); margin: 0; line-height: 1.4; min-height: 2.8em; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>PyramidPlot</h1>
+  <p class="desc" style="margin-bottom: 14px">Real-time timeseries that keeps more detail for recent data and progressively less for older. Incoming samples flow into a pyramid of binary ring buffers — each tier merges two values from the tier below, halving resolution while doubling the time span covered. Memory stays bounded no matter how long the system runs, and adding a new sample is always fast regardless of how much history exists. The log-time axis gives sample-accurate detail for the last few seconds while compressing months of history into a handful of aggregates. Works with any signal, adapts to any sample rate, and stores min/max/mean/variance at every resolution level.</p>
+  <div class="controls" style="margin-bottom: 10px">
+    <div class="row">
+      <label>
+        <select id="source">
+          <option value="asset_price" selected>Asset price</option>
+          <option value="compound">Compound interest</option>
+          <option value="bacteria">Bacterial growth</option>
+          <option value="network_growth">Network growth</option>
+          <option value="random_walk">Random walk</option>
+          <option value="sine">Wave + noise</option>
+          <option value="harmonics">Mixed waves</option>
+          <option value="spiky">Spiky</option>
+          <option value="steps">Step changes</option>
+          <option value="exponential">Slow drift</option>
+          <option value="burst">Bursty</option>
+          <option value="regime">Mode switching</option>
+          <option value="fips_mesh_size">FIPS mesh size — 1h live</option>
+          <option value="fips_mesh_size_24h">FIPS mesh size — 24h live</option>
+        </select>
+      </label>
+      <span style="flex:1"></span>
+      <button id="pause">Pause</button>
+      <button id="reset" class="primary">Reset</button>
+    </div>
+    <p class="desc" id="source-desc">Simulated price with bull/bear cycles, flash crashes, and momentum spikes. Always positive, percentage-based moves. Models crypto or stock price behavior.</p>
+  </div>
+  <canvas id="chart"></canvas>
+  <div class="controls">
+    <div class="row">
+      <label>X axis <input type="range" id="alpha-x" min="0" max="100" value="100" step="1"><span class="muted" id="alpha-x-val">log</span></label>
+      <label>Y axis <input type="range" id="alpha-y" min="0" max="100" value="0" step="1"><span class="muted" id="alpha-y-val">linear</span></label>
+    </div>
+    <div class="row">
+      <label class="toggle"><input type="checkbox" id="min-max" checked> Min-max</label>
+      <label class="toggle"><input type="checkbox" id="stddev"> Spread (±σ)</label>
+      <label class="toggle"><input type="checkbox" id="mean-line" checked> Mean</label>
+      <label class="toggle"><input type="checkbox" id="tier-bg"> Tiers</label>
+      <label class="toggle"><input type="checkbox" id="show-grid" checked> Grid</label>
+    </div>
+    <div class="row">
+      <label>Sample rate <input type="range" id="rate" min="0" max="100" value="50" step="1"><span class="muted" id="rate-val">20 Hz</span></label>
+      <label>Buffer size <input type="range" id="n" min="0" max="100" value="44" step="1"><span class="muted" id="n-val">60</span></label>
+    </div>
+    <div class="stats" id="stats">— ready —</div>
+  </div>
+</div>
+
+<script>
+'use strict';
+
+// ============================================================
+// Stats aggregation (mean, min, max, M2 for variance)
+// ============================================================
+const Stats = {
+  fromSample(v) { return { mean: v, min: v, max: v, m2: 0 }; },
+  merge(a, b, n) {
+    // n = number of samples in each of a and b (equal by construction)
+    const d = b.mean - a.mean;
+    return {
+      mean: (a.mean + b.mean) * 0.5,
+      min: Math.min(a.min, b.min),
+      max: Math.max(a.max, b.max),
+      m2: a.m2 + b.m2 + d * d * n * 0.5
+    };
+  }
+};
+
+function trailingZeros(n) {
+  if (n === 0) return 31;
+  let c = 0;
+  while ((n & 1) === 0) { n >>>= 1; c++; if (c > 30) break; }
+  return c;
+}
+
+// ============================================================
+// Pyramid: binary tiered ring buffer, grow-on-demand
+// ============================================================
+class Pyramid {
+  constructor(N, maxLevels = 24) {
+    this.N = N;
+    this.maxLevels = maxLevels;
+    this.levels = [[]];   // levels[l] = ring of Stats
+    this.heads  = [-1];   // index of most-recent slot in each ring
+    this.tick   = 0;
+  }
+  push(sample) {
+    this._write(0, Stats.fromSample(sample));
+    this.tick++;
+    const depth = Math.min(trailingZeros(this.tick), this.maxLevels - 1);
+    for (let l = 1; l <= depth; l++) {
+      const child = this.levels[l - 1];
+      if (child.length < 2) break;
+      const h = this.heads[l - 1];
+      const prev = child[(h - 1 + child.length) % child.length];
+      const curr = child[h];
+      const merged = Stats.merge(prev, curr, 1 << (l - 1));
+      if (l >= this.levels.length) {
+        this.levels.push([]);
+        this.heads.push(-1);
+      }
+      this._write(l, merged);
+    }
+  }
+  _write(l, stats) {
+    const ring = this.levels[l];
+    if (ring.length < this.N) {
+      ring.push(stats);
+      this.heads[l] = ring.length - 1;
+    } else {
+      this.heads[l] = (this.heads[l] + 1) % this.N;
+      ring[this.heads[l]] = stats;
+    }
+  }
+  totalSlots() { return this.levels.reduce((s, r) => s + r.length, 0); }
+}
+
+// ============================================================
+// Data generators
+// ============================================================
+
+// Live FIPS source factory. Bootstraps history, then zero-order-holds
+// the latest /stats poll. `repeat` duplicates each historical sample
+// to stretch coarse FIPS granularity onto the pyramid's 1 s dt (used
+// for the 24h @ 1m variant: repeat=60). `stopped` guards against
+// late async work touching a pyramid that belongs to a later source.
+function createFipsSource({ window: win, granularity, repeat }) {
+  let cached = 0;
+  let inflight = false;
+  let stopped = false;
+  let liveId = null;
+
+  const poll = async () => {
+    if (inflight || stopped) return;
+    inflight = true;
+    try {
+      const r = await fetch(`${FIPS_BASE}/stats`);
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const j = await r.json();
+      const v = j.estimated_mesh_size;
+      if (typeof v === 'number' && Number.isFinite(v)) cached = v;
+    } catch (_) {
+      // keep last value on transient failure
+    } finally {
+      inflight = false;
+    }
+  };
+
+  (async () => {
+    try {
+      const url = `${FIPS_BASE}/history?metric=mesh_size&window=${win}&granularity=${granularity}`;
+      const r = await fetch(url);
+      if (r.ok && !stopped) {
+        const j = await r.json();
+        const vals = Array.isArray(j.values) ? j.values : [];
+        let last = 0;
+        let count = 0;
+        for (const v of vals) {
+          if (stopped) return;
+          const sample = (typeof v === 'number' && Number.isFinite(v)) ? v : last;
+          for (let i = 0; i < repeat; i++) {
+            if (stopped) return;
+            pyramid.push(sample);
+            count++;
+            // Yield to the event loop every 10k pushes so the 24h
+            // bootstrap (~86k pushes) doesn't block rendering.
+            if ((count & 0x1fff) === 0) {
+              await new Promise(r => setTimeout(r, 0));
+              if (stopped) return;
+            }
+          }
+          last = sample;
+        }
+        if (!stopped) cached = last;
+      }
+    } catch (_) {
+      // no bootstrap; fall through to live polling with cached = 0
+    }
+    if (stopped) return;
+    poll();
+    liveId = setInterval(poll, 1000);
+  })();
+
+  const tick = () => cached;
+  tick.stop = () => {
+    stopped = true;
+    if (liveId !== null) clearInterval(liveId);
+  };
+  return tick;
+}
+
+function makeGenerator(kind) {
+  const s = {
+    walk: 0, t: 0, base: 0, counter: 0, level: 0, regime: 0, regimeLen: 0,
+    // GBM state
+    price: 100, drift: 0.00003, vol: 0.008, bull: true, cycleLen: 0,
+    // Network growth state
+    nodes: 3, K: 500, growthRate: 0.003, churnRate: 0.001, clusterTimer: 0,
+    // Compound interest state
+    balance: 1000,
+    // Bacterial growth state
+    colony: 10, dieoffTimer: 0
+  };
+
+  // Standard normal via Box-Muller
+  function randn() {
+    let u, v;
+    do { u = Math.random(); } while (u === 0);
+    v = Math.random();
+    return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v);
+  }
+
+  switch (kind) {
+    // ── Live FIPS source ─────────────────────────────────────
+
+    case 'fips_mesh_size':
+      return createFipsSource({ window: '1h', granularity: '1s', repeat: 1 });
+    case 'fips_mesh_size_24h':
+      return createFipsSource({ window: '24h', granularity: '1m', repeat: 60 });
+
+    // ── Non-negative growth sources ──────────────────────────
+
+    case 'asset_price':
+      // Geometric Brownian Motion with regime switching (bull/bear cycles)
+      // and occasional flash crashes. Always non-negative.
+      return () => {
+        s.t++;
+        s.cycleLen--;
+        // Regime switch: bull ↔ bear
+        if (s.cycleLen <= 0) {
+          s.bull = !s.bull;
+          s.cycleLen = 800 + Math.random() * 3000;
+          s.drift = s.bull
+            ? 0.00002 + Math.random() * 0.00006    // bull: mild upward drift
+            : -0.00001 - Math.random() * 0.00004;  // bear: mild downward drift
+          s.vol = s.bull
+            ? 0.005 + Math.random() * 0.008         // bull: lower vol
+            : 0.008 + Math.random() * 0.015;        // bear: higher vol
+        }
+        // Flash crash: rare, sharp drop
+        let shock = 0;
+        if (Math.random() < 0.0003) shock = -0.03 - Math.random() * 0.08;
+        // Momentum spike: rare, sharp rise
+        if (Math.random() < 0.0004) shock = 0.02 + Math.random() * 0.05;
+
+        const ret = s.drift + s.vol * randn() + shock;
+        s.price *= Math.exp(ret);
+        // Soft floor: mean-revert if price gets very low
+        if (s.price < 5) s.price *= 1.001;
+        return s.price;
+      };
+
+    case 'network_growth':
+      // Logistic growth with churn, occasional cluster joins, and
+      // capacity changes. Models mesh node count over time.
+      return () => {
+        s.t++;
+        const N = s.nodes;
+        // Logistic growth: fast when N << K, saturates near K
+        const growth = s.growthRate * N * (1 - N / s.K);
+        // Random churn: nodes leave proportional to count
+        const churn = s.churnRate * N * (0.5 + Math.random());
+        // Small noise
+        const noise = Math.sqrt(N) * 0.02 * randn();
+        s.nodes = Math.max(1, N + growth - churn + noise);
+
+        // Occasional cluster join: batch of new nodes
+        s.clusterTimer--;
+        if (s.clusterTimer <= 0) {
+          if (Math.random() < 0.3) {
+            const batch = 5 + Math.floor(Math.random() * 30);
+            s.nodes += batch;
+          }
+          // Occasionally bump capacity (network upgrades)
+          if (Math.random() < 0.1) {
+            s.K = Math.min(s.K * (1.1 + Math.random() * 0.3), 10000);
+          }
+          s.clusterTimer = 500 + Math.random() * 2000;
+        }
+
+        return s.nodes;
+      };
+
+    case 'compound':
+      // Compound interest: steady positive drift with market noise.
+      // Models a long-term investment or savings account.
+      // No bear regimes — drift is always positive, just noisy.
+      return () => {
+        s.t++;
+        // ~0.03% per tick average return, ~0.4% daily volatility
+        const dailyReturn = 0.0003 + 0.004 * randn();
+        s.balance *= (1 + dailyReturn);
+        // Occasional small dividend/bonus (1-3% bump)
+        if (Math.random() < 0.001) s.balance *= 1 + 0.01 + Math.random() * 0.02;
+        return s.balance;
+      };
+
+    case 'bacteria':
+      // Bacterial colony doubling with environmental noise and die-offs.
+      // Pure exponential growth (no saturation) interrupted by random
+      // kill events that remove 30-80% of the population.
+      return () => {
+        s.t++;
+        // Doubling time ~500 ticks. Growth rate per tick = ln(2)/500 ≈ 0.00139
+        const growthRate = 0.00139;
+        // Growth with Poisson-like noise (variance proportional to population)
+        const growth = s.colony * growthRate * (1 + 0.3 * randn());
+        s.colony = Math.max(1, s.colony + growth);
+
+        // Random die-off: rare but dramatic
+        s.dieoffTimer--;
+        if (s.dieoffTimer <= 0) {
+          if (Math.random() < 0.15) {
+            // Kill 30-80% of the colony
+            const survival = 0.2 + Math.random() * 0.5;
+            s.colony *= survival;
+          }
+          s.dieoffTimer = 800 + Math.random() * 2000;
+        }
+        return s.colony;
+      };
+
+    // ── Original sources (may go negative) ───────────────────
+
+    case 'random_walk':
+      return () => { s.walk += (Math.random() - 0.5) * 0.4; return s.walk; };
+    case 'sine':
+      return () => { s.t++; return Math.sin(s.t * 0.04) + (Math.random() - 0.5) * 0.15; };
+    case 'harmonics':
+      return () => {
+        s.t++;
+        const x = s.t * 0.008;
+        return Math.sin(x) + 0.5 * Math.sin(x * 3.7) + 0.25 * Math.sin(x * 11.3) + (Math.random() - 0.5) * 0.08;
+      };
+    case 'spiky':
+      return () => {
+        s.base += (Math.random() - 0.5) * 0.025;
+        if (Math.random() < 0.006) return s.base + (Math.random() - 0.5) * 7;
+        return s.base + (Math.random() - 0.5) * 0.12;
+      };
+    case 'steps':
+      return () => {
+        s.counter++;
+        if (s.counter > 150 + Math.random() * 450) {
+          s.level += (Math.random() - 0.5) * 2.5;
+          s.counter = 0;
+        }
+        return s.level + (Math.random() - 0.5) * 0.08;
+      };
+    case 'exponential':
+      return () => {
+        s.t++;
+        return Math.log(1 + s.t * 0.0008) + Math.sin(s.t * 0.06) * 0.15 + (Math.random() - 0.5) * 0.05;
+      };
+    case 'burst':
+      return () => {
+        s.t++;
+        const phase = Math.floor(s.t / 250) % 4;
+        const amp = phase === 0 ? 2.5 : 0.15;
+        return Math.sin(s.t * 0.08) * amp + (Math.random() - 0.5) * 0.1;
+      };
+    case 'regime':
+      return () => {
+        s.t++;
+        s.regimeLen--;
+        if (s.regimeLen <= 0) {
+          s.regime = Math.floor(Math.random() * 3);
+          s.regimeLen = 300 + Math.random() * 700;
+        }
+        if (s.regime === 0) return (Math.random() - 0.5) * 0.2;
+        if (s.regime === 1) return Math.sin(s.t * 0.1) * 1.2 + (Math.random() - 0.5) * 0.15;
+        return (Math.random() - 0.5) * 3;
+      };
+  }
+  return () => 0;
+}
+
+// ============================================================
+// Config + state
+// ============================================================
+const FIPS_BASE = 'http://127.0.0.1:8088';
+
+const SOURCE_DESCS = {
+  fips_mesh_size: 'Live estimated mesh size from the local FIPS daemon via the fips-bridge HTTP proxy (http://127.0.0.1:8088). Bootstraps the last 1 hour at 1 s granularity from /history, then polls /stats every 1 s with zero-order-hold. If the bridge is unreachable the last value persists.',
+  fips_mesh_size_24h: 'Same live source as the 1h variant but bootstraps the last 24 hours at 1 min granularity. Each minute sample is pushed 60 times to stretch onto the 1 s pyramid — the min-max band is artificially flat at sub-minute scales during the historical portion, and gets overwritten by real 1 s data within ~30 minutes of live polling. Tiers L6+ (≥1 min) remain faithful throughout.',
+  asset_price: 'Simulated price with bull/bear cycles, flash crashes, and momentum spikes. Always positive, percentage-based moves. Models crypto or stock price behavior.',
+  compound: 'Investment growing at a steady percentage rate with daily market noise. Always trending up — no bear markets, just compounding returns with occasional small bonuses. Models a long-term savings account or index fund.',
+  bacteria: 'Colony starting from 10 cells, doubling roughly every 500 ticks. Pure exponential growth interrupted by random die-off events that kill 30–80% of the population, after which growth resumes from the survivors. The curve steepens visibly over time.',
+  network_growth: 'Starts at 3 nodes, grows toward a capacity of ~500 following an S-curve. Nodes join and leave randomly, and occasionally a whole cluster of new nodes appears at once. Models mesh network adoption.',
+  random_walk: 'Each tick adds a small random step up or down. No trend, no bounds — the simplest interesting signal. Useful as a baseline.',
+  sine: 'A smooth repeating wave with a bit of random noise added. Good for checking that the chart faithfully tracks a known shape.',
+  harmonics: 'Three overlapping waves at different speeds, plus noise. Almost-repeating but never exactly periodic. Shows how coarser time windows handle complex patterns.',
+  spiky: 'Mostly calm with rare sudden jumps (about 1 in 150 ticks). The jumps dominate the min-max band at older time scales while the mean stays smooth.',
+  steps: 'Holds a steady level for a while, then jumps to a new one. Step durations and sizes are random. Shows how the chart handles sudden persistent shifts.',
+  exponential: 'Slowly rising baseline with a gentle wave on top. The trend never stops but grows more slowly over time.',
+  burst: 'Alternates between loud and quiet phases on a regular cycle. The min-max band expands during loud phases and collapses during quiet ones.',
+  regime: 'Switches between three behaviors — calm, wavy, and noisy — at random intervals. Models systems that have distinct operating modes (e.g., idle vs. loaded vs. overloaded).'
+};
+
+const cfg = {
+  source: 'asset_price',
+  rate: 20,
+  N: 60,
+  minMax: true,
+  stddev: false,
+  meanLine: true,
+  alphaX: 1,
+  alphaY: 0,
+  tierBg: false,
+  showGrid: true,
+  paused: false
+};
+let pyramid = new Pyramid(cfg.N);
+let gen = makeGenerator(cfg.source);
+let lastTickTime = performance.now();
+let chartStart = Date.now();
+
+// ============================================================
+// Rendering
+// ============================================================
+const canvas = document.getElementById('chart');
+const ctx = canvas.getContext('2d');
+
+function fitCanvas() {
+  const dpr = window.devicePixelRatio || 1;
+  const rect = canvas.getBoundingClientRect();
+  canvas.width = Math.round(rect.width * dpr);
+  canvas.height = Math.round(rect.height * dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+
+function cssVar(name) {
+  return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+}
+
+function tierColor(l, alpha) {
+  const darkMode = matchMedia('(prefers-color-scheme: dark)').matches;
+  const base = darkMode ? '200, 70%, 62%' : '215, 55%, 38%';
+  return `hsla(${base}, ${alpha})`;
+}
+
+const TICK_AGES = [
+  0.1, 0.5,
+  1, 2, 5, 10, 30,
+  60, 120, 300, 600, 1800,
+  3600, 10800, 21600, 43200,
+  86400, 3 * 86400, 7 * 86400,
+  30 * 86400, 90 * 86400,
+  365 * 86400, 5 * 365 * 86400
+];
+
+function formatAge(s) {
+  if (s < 1) return (s * 1000).toFixed(0) + 'ms';
+  if (s < 60) return s.toFixed(0) + 's';
+  if (s < 3600) return Math.round(s / 60) + 'm';
+  if (s < 86400) return Math.round(s / 3600) + 'h';
+  if (s < 30 * 86400) return Math.round(s / 86400) + 'd';
+  if (s < 365 * 86400) return Math.round(s / (30 * 86400)) + 'mo';
+  return (s / (365 * 86400)).toFixed(1) + 'y';
+}
+
+const MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+
+// Color gradient across the 6 time units: blue (slow, coarse) → red (fast, fine).
+// Priority 6=year, 5=month, 4=day, 3=hour, 2=minute, 1=second.
+const TIME_UNIT_HUES = { 6: 240, 5: 192, 4: 144, 3: 96, 2: 48, 1: 0 };
+function timeUnitColor(priority) {
+  const p = Math.floor(priority);
+  const h = TIME_UNIT_HUES[p];
+  if (h === undefined) return cssVar('--muted');
+  const dark = matchMedia('(prefers-color-scheme: dark)').matches;
+  return `hsl(${h}, 55%, ${dark ? 62 : 38}%)`;
+}
+
+// Map a recency age in seconds to a time-unit priority for coloring.
+function ageToPriority(s) {
+  if (s < 60) return 1;             // second
+  if (s < 3600) return 2;           // minute
+  if (s < 86400) return 3;          // hour
+  if (s < 30 * 86400) return 4;     // day
+  if (s < 365 * 86400) return 5;    // month
+  return 6;                         // year
+}
+
+// Build the full-context anchor for the leftmost timestamp tick.
+// Includes all levels coarser than the tick's own priority (one step up and above).
+// Each element carries its own priority for color-coded rendering; null = neutral separator.
+// Returns null if the leftmost is already a year tick (no coarser context to add).
+function buildAnchorParts(ms, leftmostPriority) {
+  if (leftmostPriority >= 6) return null;
+  const d = new Date(ms);
+  const pad2 = n => String(n).padStart(2, '0');
+  const parts = [{ text: String(d.getFullYear()), priority: 6 }];
+  if (leftmostPriority <= 4) {
+    parts.push({ text: '-', priority: null });
+    parts.push({ text: pad2(d.getMonth() + 1), priority: 5 });
+  }
+  if (leftmostPriority <= 3) {
+    parts.push({ text: '-', priority: null });
+    parts.push({ text: pad2(d.getDate()), priority: 4 });
+  }
+  if (leftmostPriority <= 2) {
+    parts.push({ text: ' ', priority: null });
+    parts.push({ text: pad2(d.getHours()), priority: 3 });
+  }
+  if (leftmostPriority <= 1) {
+    parts.push({ text: ':', priority: null });
+    parts.push({ text: pad2(d.getMinutes()), priority: 2 });
+  }
+  return parts;
+}
+
+function computeYRange() {
+  let lo = Infinity, hi = -Infinity;
+  for (const ring of pyramid.levels) {
+    for (const s of ring) {
+      if (s.min < lo) lo = s.min;
+      if (s.max > hi) hi = s.max;
+    }
+  }
+  if (!isFinite(lo)) return [-1, 1];
+  const origLo = lo, origHi = hi;
+  // Always include 0 in the visible range
+  lo = Math.min(origLo, 0);
+  hi = Math.max(origHi, 0);
+  if (hi === lo) hi = 1;
+  // Pad only on sides where data actually extends past 0
+  const range = hi - lo;
+  const pad = range * 0.08;
+  return [
+    origLo < 0 ? lo - pad : lo,
+    origHi > 0 ? hi + pad : hi
+  ];
+}
+
+// "Nice number" tick step: round range/count to {1, 2, 5} * 10^n
+function niceStep(range, targetCount) {
+  if (range <= 0 || !isFinite(range)) return 1;
+  const rough = range / Math.max(1, targetCount);
+  const mag = Math.pow(10, Math.floor(Math.log10(rough)));
+  const norm = rough / mag;
+  const nice = norm < 1.5 ? 1 : norm < 3 ? 2 : norm < 7 ? 5 : 10;
+  return nice * mag;
+}
+
+function niceTicks(lo, hi, targetCount) {
+  const step = niceStep(hi - lo, targetCount);
+  const ticks = [];
+  // Epsilon-tolerant start so we don't miss the leftmost tick due to FP
+  const start = Math.ceil(lo / step - 1e-10) * step;
+  for (let v = start; v <= hi + step * 0.5; v += step) {
+    ticks.push(Math.abs(v) < step * 1e-9 ? 0 : v);
+  }
+  return { ticks, step };
+}
+
+function formatNiceNumber(v, step) {
+  if (step >= 1) return v.toFixed(0);
+  const digits = Math.max(0, -Math.floor(Math.log10(step)) + 1);
+  return v.toFixed(Math.min(digits, 6));
+}
+
+// Nice-value sub-priority: within a granularity, values that are "rounder"
+// (divisible by the earlier entries in `divisors`) get higher priority.
+// This makes tick picks STABLE: a :15 always wins over :18 at the same pixel.
+function subtierPriority(base, val, divisors) {
+  for (let i = 0; i < divisors.length; i++) {
+    if (divisors[i] > 0 && val % divisors[i] === 0) {
+      return base + (divisors.length - i) * 0.1;
+    }
+  }
+  return base;
+}
+
+// Generate timestamp ticks at natural calendar boundaries within appropriate age windows.
+// Returns { ms, x, age, label, priority } — integer part of priority = unit (6=year ... 1=second),
+// fractional part = sub-tier "niceness".
+function generateTimestampTicks(maxAge, minAge, ageToX, plotL, plotR) {
+  const now = Date.now();
+  const oldestMs = now - maxAge * 1000;
+  const newestMs = now - minAge * 1000;
+  const out = [];
+  const pad2 = n => String(n).padStart(2, '0');
+
+  const add = (ms, label, priority) => {
+    if (ms < oldestMs || ms > newestMs) return;
+    const age = (now - ms) / 1000;
+    const x = ageToX(age);
+    if (x < plotL - 4 || x > plotR + 4) return;
+    out.push({ ms, x, age, label, priority });
+  };
+
+  // Years — always. Use decade/5-year boosts.
+  {
+    let year = new Date(now).getFullYear();
+    while (true) {
+      const ms = new Date(year, 0, 1).getTime();
+      if (ms < oldestMs) break;
+      add(ms, String(year), subtierPriority(6.0, year, [100, 10, 5]));
+      year--;
+    }
+  }
+
+  // Months — within 5 years, skip January (covered by year).
+  // Tier boost: mid-year (Jun), quarters (Mar/Sep).
+  if (maxAge >= 20 * 86400) {
+    const win = Math.min(5 * 365 * 86400 * 1000, (maxAge + 1) * 1000);
+    const nd = new Date(now);
+    let d = new Date(nd.getFullYear(), nd.getMonth(), 1);
+    while (now - d.getTime() <= win) {
+      if (d.getMonth() !== 0) {
+        const m1 = d.getMonth() + 1; // 1..12
+        add(d.getTime(), MONTHS[d.getMonth()], subtierPriority(5.0, m1, [6, 3]));
+      }
+      d = new Date(d.getFullYear(), d.getMonth() - 1, 1);
+    }
+  }
+
+  // Days — within 2 months, skip 1st (covered by month). Boost mid (15), 10s, 5s.
+  if (maxAge >= 2 * 86400) {
+    const win = Math.min(60 * 86400 * 1000, (maxAge + 1) * 1000);
+    const d0 = new Date(now); d0.setHours(0, 0, 0, 0);
+    const d = new Date(d0);
+    while (now - d.getTime() <= win) {
+      if (d.getDate() !== 1) {
+        add(d.getTime(), String(d.getDate()), subtierPriority(4.0, d.getDate(), [15, 10, 5]));
+      }
+      d.setDate(d.getDate() - 1);
+    }
+  }
+
+  // Hours — within 1 week, skip midnight. Boost noon (12), 6/18, 3/9/15/21.
+  if (maxAge >= 2 * 3600) {
+    const win = Math.min(7 * 86400 * 1000, (maxAge + 1) * 1000);
+    const d = new Date(now); d.setMinutes(0, 0, 0);
+    let ms = d.getTime();
+    while (now - ms <= win) {
+      const dd = new Date(ms);
+      if (dd.getHours() !== 0) {
+        add(ms, pad2(dd.getHours()) + ':00', subtierPriority(3.0, dd.getHours(), [12, 6, 3]));
+      }
+      ms -= 3600 * 1000;
+    }
+  }
+
+  // Minutes — within 12 hours. Emit every minute with niceness-tiered priority.
+  // Pixel-dedup then picks :30 first, :15/:45 next, :10/:20/…, :05/…, :03/:06/…, :02/…, odd last.
+  if (maxAge >= 120) {
+    const win = Math.min(12 * 3600 * 1000, (maxAge + 1) * 1000);
+    const d = new Date(now); d.setSeconds(0, 0);
+    let ms = d.getTime();
+    while (now - ms <= win) {
+      const dd = new Date(ms);
+      const mm = dd.getMinutes();
+      if (mm !== 0) {
+        add(ms, pad2(mm), subtierPriority(2.0, mm, [30, 15, 10, 5, 3, 2]));
+      }
+      ms -= 60 * 1000;
+    }
+  }
+
+  // Seconds — within 10 minutes. Same niceness cascade as minutes.
+  if (maxAge >= 3) {
+    const win = Math.min(600 * 1000, (maxAge + 1) * 1000);
+    let ms = Math.floor(now / 1000) * 1000;
+    while (now - ms <= win) {
+      const dd = new Date(ms);
+      const ss = dd.getSeconds();
+      if (ss !== 0) {
+        add(ms, pad2(ss), subtierPriority(1.0, ss, [30, 15, 10, 5, 3, 2]));
+      }
+      ms -= 1000;
+    }
+  }
+
+  return out;
+}
+
+function render() {
+  const rect = canvas.getBoundingClientRect();
+  const W = rect.width, H = rect.height;
+  ctx.clearRect(0, 0, W, H);
+
+  const padL = 58, padR = 16, padT = 42, padB = 26;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+
+  if (pyramid.tick < 2) {
+    ctx.fillStyle = cssVar('--muted');
+    ctx.font = '13px system-ui';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('Collecting samples…', W / 2, H / 2);
+    return;
+  }
+
+  const dt = 1 / cfg.rate;
+  const maxAge = pyramid.tick * dt;
+  const minAge = 0.5 * dt;
+  const ageRange = maxAge - minAge;
+  const logRange = Math.log(maxAge / minAge);
+  if (!isFinite(logRange) || logRange <= 0) return;
+
+  // X: blend of linear and log position mappings.
+  // u_lin(age) = (maxAge - age) / (maxAge - minAge)
+  // u_log(age) = log(maxAge / age) / log(maxAge / minAge)
+  // u_blend = (1 - alphaX) * u_lin + alphaX * u_log
+  const aX = cfg.alphaX;
+  const ageToX = age => {
+    const uLin = (maxAge - age) / ageRange;
+    const uLog = Math.log(maxAge / age) / logRange;
+    return padL + plotW * ((1 - aX) * uLin + aX * uLog);
+  };
+
+  let [yLoRaw, yHiRaw] = computeYRange();
+  const aY = cfg.alphaY;
+  const uLinY = v => (v - yLoRaw) / (yHiRaw - yLoRaw);
+
+  // Choose nonlinear component based on data sign:
+  //   all positive → true log(v)  — exponential growth becomes a straight line
+  //   crosses zero → asinh(v/c)   — symmetric log, handles negatives gracefully
+  let uNonlinY;
+  if (yLoRaw >= 0) {
+    // True log scale. Floor yLo to avoid log(0) singularity.
+    const logFloor = Math.max(yLoRaw, yHiRaw * 1e-4, 1e-12);
+    const logLo = Math.log(logFloor);
+    const logHi = Math.log(yHiRaw);
+    const logRange = logHi - logLo || 1;
+    uNonlinY = v => (Math.log(Math.max(v, logFloor)) - logLo) / logRange;
+  } else {
+    // Symmetric log via asinh for signed data
+    const cY = Math.max(Math.abs(yLoRaw), Math.abs(yHiRaw), 1e-12) / 50;
+    const asinhLo = Math.asinh(yLoRaw / cY);
+    const asinhHi = Math.asinh(yHiRaw / cY);
+    const asinhRange = asinhHi - asinhLo || 1;
+    uNonlinY = v => (Math.asinh(v / cY) - asinhLo) / asinhRange;
+  }
+
+  const uY = v => (1 - aY) * uLinY(v) + aY * uNonlinY(v);
+  const yToScreen = v => padT + plotH - uY(v) * plotH;
+
+  // Invert uY numerically (monotonic in v) for tick labeling.
+  const invertUY = target => {
+    let lo = yLoRaw, hi = yHiRaw;
+    for (let i = 0; i < 32; i++) {
+      const mid = (lo + hi) * 0.5;
+      if (uY(mid) < target) lo = mid; else hi = mid;
+    }
+    return (lo + hi) * 0.5;
+  };
+
+  // Y-axis: nice-round tick values including 0, gridlines at tick positions.
+  // Pick a step in data space, then place ticks (they may not be evenly spaced on screen
+  // under symlog — that's expected).
+  const { ticks: yTickValues, step: yStep } = niceTicks(yLoRaw, yHiRaw, 6);
+  const yTicksWithY = yTickValues.map(v => ({ v, y: yToScreen(v) }));
+
+  if (cfg.showGrid) {
+    ctx.lineWidth = 1;
+    for (const { y, v } of yTicksWithY) {
+      ctx.strokeStyle = v === 0 ? cssVar('--muted') : cssVar('--grid');
+      ctx.beginPath();
+      ctx.moveTo(padL, y); ctx.lineTo(padL + plotW, y);
+      ctx.stroke();
+    }
+  }
+
+  // Y-axis labels
+  ctx.fillStyle = cssVar('--muted');
+  ctx.font = '11px ui-monospace, monospace';
+  ctx.textAlign = 'right';
+  ctx.textBaseline = 'middle';
+  for (const { v, y } of yTicksWithY) {
+    ctx.fillText(formatNiceNumber(v, yStep), padL - 8, y);
+  }
+
+  // === ABOVE CHART: Row 0 — color-coded start timestamp (left), current time with ms (right) ===
+  const pad2 = n => String(n).padStart(2, '0');
+  const nowMs = Date.now();
+  const firstSampleMs = nowMs - maxAge * 1000;
+
+  // Start timestamp: each segment colored by its time unit
+  const d0 = new Date(firstSampleMs);
+  const startParts = [
+    { text: String(d0.getFullYear()), priority: 6 },
+    { text: '-', priority: null },
+    { text: pad2(d0.getMonth() + 1), priority: 5 },
+    { text: '-', priority: null },
+    { text: pad2(d0.getDate()), priority: 4 },
+    { text: ' ', priority: null },
+    { text: pad2(d0.getHours()), priority: 3 },
+    { text: ':', priority: null },
+    { text: pad2(d0.getMinutes()), priority: 2 },
+    { text: ':', priority: null },
+    { text: pad2(d0.getSeconds()), priority: 1 },
+  ];
+  ctx.font = '10px ui-monospace, monospace';
+  ctx.textBaseline = 'top';
+  ctx.textAlign = 'left';
+  let cursor = padL;
+  for (const p of startParts) {
+    ctx.fillStyle = p.priority == null ? cssVar('--muted') : timeUnitColor(p.priority);
+    ctx.fillText(p.text, cursor, 4);
+    cursor += ctx.measureText(p.text).width;
+  }
+
+  // Current time (right-aligned, also color-coded)
+  const dN = new Date(nowMs);
+  const nowParts = [
+    { text: String(dN.getFullYear()), priority: 6 },
+    { text: '-', priority: null },
+    { text: pad2(dN.getMonth() + 1), priority: 5 },
+    { text: '-', priority: null },
+    { text: pad2(dN.getDate()), priority: 4 },
+    { text: ' ', priority: null },
+    { text: pad2(dN.getHours()), priority: 3 },
+    { text: ':', priority: null },
+    { text: pad2(dN.getMinutes()), priority: 2 },
+    { text: ':', priority: null },
+    { text: pad2(dN.getSeconds()), priority: 1 },
+  ];
+  // Measure total width, then draw right-aligned
+  let totalW = 0;
+  for (const p of nowParts) totalW += ctx.measureText(p.text).width;
+  cursor = padL + plotW - totalW;
+  for (const p of nowParts) {
+    ctx.fillStyle = p.priority == null ? cssVar('--muted') : timeUnitColor(p.priority);
+    ctx.fillText(p.text, cursor, 4);
+    cursor += ctx.measureText(p.text).width;
+  }
+
+  // === ABOVE CHART: Row 1 — calendar labels (same gap from chart top as bottom labels from chart bottom) ===
+  // Bottom labels: textBaseline='top' at padT+plotH+4 → 4px gap below chart.
+  // Calendar: textBaseline='bottom' at padT-4 → 4px gap above chart.
+  const calendarY = padT - 4;
+
+  // Generate calendar ticks
+  const tsAll = generateTimestampTicks(maxAge, minAge, ageToX, padL, padL + plotW);
+  tsAll.sort((a, b) => (b.priority - a.priority) || (b.ms - a.ms));
+  const keptTimestamps = [];
+  for (const t of tsAll) {
+    let tooClose = false;
+    for (const k of keptTimestamps) {
+      if (Math.abs(k.x - t.x) < 44) { tooClose = true; break; }
+    }
+    if (!tooClose) keptTimestamps.push(t);
+  }
+  keptTimestamps.sort((a, b) => a.x - b.x);
+
+  // Calendar tick labels + gridlines (center-aligned)
+  ctx.font = '10px ui-monospace, monospace';
+  ctx.textBaseline = 'bottom';
+  ctx.textAlign = 'center';
+  for (const t of keptTimestamps) {
+    if (cfg.showGrid) {
+      ctx.strokeStyle = cssVar('--grid');
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(t.x + 0.5, padT); ctx.lineTo(t.x + 0.5, padT + plotH);
+      ctx.stroke();
+    }
+    ctx.fillStyle = timeUnitColor(t.priority);
+    ctx.fillText(t.label, t.x, calendarY);
+  }
+
+  // === BELOW CHART: recency labels + "now" ===
+  const nowX = ageToX(minAge);
+
+  // Reserve space for "now" label at right edge so recency ticks don't overlap it
+  ctx.font = '11px system-ui';
+  const nowLabelW = ctx.measureText('now').width;
+  const nowLabelLeft = nowX - nowLabelW / 2 - 6;
+
+  const recencyCandidates = new Set();
+  for (const age of TICK_AGES) {
+    if (age >= minAge * 1.01 && age <= maxAge * 0.99) recencyCandidates.add(age);
+  }
+  if (aX < 0.9) {
+    const stepX = niceStep(maxAge - minAge, 6);
+    const start = Math.ceil(minAge / stepX) * stepX;
+    for (let a = start; a <= maxAge * 0.99; a += stepX) {
+      if (a > minAge * 1.01) recencyCandidates.add(a);
+    }
+  }
+  const recencyTicks = [...recencyCandidates]
+    .map(a => ({ age: a, x: ageToX(a), label: formatAge(a) }))
+    .sort((p, q) => p.x - q.x);
+  const keptRecency = [];
+  { let lastX = -Infinity, lastLabel = null;
+    for (const t of recencyTicks) {
+      if (t.x - lastX < 48) continue;
+      if (t.label === lastLabel) continue;
+      if (t.x > nowLabelLeft) continue;  // don't collide with "now"
+      keptRecency.push(t);
+      lastX = t.x; lastLabel = t.label;
+    }
+  }
+
+  ctx.textBaseline = 'top';
+  ctx.textAlign = 'center';
+  ctx.font = '11px system-ui';
+  for (const { x, label, age } of keptRecency) {
+    if (cfg.showGrid) {
+      ctx.strokeStyle = cssVar('--grid');
+      ctx.beginPath();
+      ctx.moveTo(x, padT); ctx.lineTo(x, padT + plotH);
+      ctx.stroke();
+    }
+    ctx.fillStyle = timeUnitColor(ageToPriority(age));
+    ctx.fillText(label, x, padT + plotH + 4);
+  }
+
+  // "now" label
+  ctx.fillStyle = cssVar('--accent');
+  ctx.font = '11px system-ui';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'top';
+  ctx.fillText('now', nowX, padT + plotH + 4);
+
+  // Build a single continuous path by selecting the finest appropriate tier at each x
+  const path = buildPath(dt, plotW, logRange, padL, maxAge, minAge, ageToX, ageRange, aX);
+  drawPath(path, yToScreen, padT, plotH);
+
+  // Plot frame
+  ctx.strokeStyle = cssVar('--border');
+  ctx.lineWidth = 1;
+  ctx.strokeRect(padL + 0.5, padT + 0.5, plotW, plotH);
+
+  // Stats line
+  const totalSlots = pyramid.totalSlots();
+  const bytes = totalSlots * 32;
+  const statsEl = document.getElementById('stats');
+  statsEl.textContent =
+    `tick=${pyramid.tick.toLocaleString()}  ` +
+    `tiers=${pyramid.levels.length}  ` +
+    `slots=${totalSlots}  ` +
+    `memory≈${bytes < 1024 ? bytes + ' B' : (bytes / 1024).toFixed(1) + ' KiB'}  ` +
+    `y=[${yLoRaw.toFixed(3)}, ${yHiRaw.toFixed(3)}]  ` +
+    `elapsed=${formatAge(maxAge)}`;
+}
+
+// Select one slot per unique (tier, slot_index) across the x range.
+// Works under any x-blend: iterates all slots, keeps only those whose tier matches
+// the optimal (finest appropriate) tier at that slot's own age.
+function buildPath(dt, plotW, logRange, padL, maxAge, minAge, ageToX, ageRange, aX) {
+  const pts = [];
+  const N = pyramid.N;
+  const maxL = pyramid.levels.length - 1;
+  const T = pyramid.tick;
+
+  // Pixel time span as a function of age under the blended x mapping:
+  //   |dage/dx| = 1 / (plotW * ((1-aX)/ageRange + aX / (age * logRange)))
+  const pixelSpan = age => 1 / (plotW * ((1 - aX) / ageRange + aX / (age * logRange)));
+
+  for (let l = 0; l <= maxL; l++) {
+    const ring = pyramid.levels[l];
+    if (ring.length === 0) continue;
+    const head = pyramid.heads[l];
+    const period = 1 << l;                        // L0 ticks between tier-l writes
+    const slotDur = dt * period;
+    // Head slot age drifts between writes. At tick T, last tier-l write was at
+    // S_l = floor(T/period)*period, so (T - S_l) = T mod period ticks have passed.
+    // Head slot midpoint is (T mod period + period/2) ticks in the past.
+    const headAge = ((T % period) + 0.5 * period) * dt;
+
+    for (let k = 0; k < ring.length; k++) {
+      const idx = (head - k + ring.length) % ring.length;
+      const s = ring[idx];
+      if (!s) continue;
+      const age = headAge + k * slotDur;
+      if (age < minAge || age > maxAge) continue;
+
+      // Optimal tier at this age: finest that (a) has slot_dur >= pixel_span, and (b) has data.
+      const span = pixelSpan(age);
+      const lVis = Math.max(0, Math.ceil(Math.log2(span / dt)));
+      const lMin = Math.max(0, Math.ceil(Math.log2(age / (N * dt))));
+      const lOpt = Math.min(maxL, Math.max(lVis, lMin));
+
+      if (l !== lOpt) continue;
+      pts.push({ x: ageToX(age), s, l });
+    }
+  }
+
+  pts.sort((a, b) => a.x - b.x);
+  return pts;
+}
+
+function drawPath(pts, yToScreen, padT, plotH) {
+  if (pts.length < 2) return;
+
+  // Tier background bands: each tier gets a distinct subtle fill
+  if (cfg.tierBg) {
+    const dark = matchMedia('(prefers-color-scheme: dark)').matches;
+    let runStart = 0;
+    for (let i = 1; i <= pts.length; i++) {
+      if (i < pts.length && pts[i].l === pts[runStart].l) continue;
+      const l = pts[runStart].l;
+      const x0 = pts[runStart].x;
+      const x1 = pts[i - 1].x;
+      // Fixed base hue per tier with small per-tier shift for variety
+      const hue = (210 - l * 37 + 360) % 360;
+      const alpha = dark ? 0.06 + (l % 3) * 0.015 : 0.04 + (l % 3) * 0.01;
+      ctx.fillStyle = `hsla(${hue}, 40%, ${dark ? 55 : 50}%, ${alpha})`;
+      ctx.fillRect(x0, padT, x1 - x0, plotH);
+      runStart = i;
+    }
+  }
+
+  // Min/max envelope: one continuous polygon
+  if (cfg.minMax) {
+    ctx.fillStyle = tierColor(0, 0.14);
+    ctx.beginPath();
+    ctx.moveTo(pts[0].x, yToScreen(pts[0].s.min));
+    for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, yToScreen(pts[i].s.min));
+    for (let i = pts.length - 1; i >= 0; i--) ctx.lineTo(pts[i].x, yToScreen(pts[i].s.max));
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  // Stddev band: one continuous polygon
+  if (cfg.stddev) {
+    ctx.fillStyle = tierColor(0, 0.26);
+    ctx.beginPath();
+    for (let i = 0; i < pts.length; i++) {
+      const n = 1 << pts[i].l;
+      const sd = Math.sqrt(Math.max(0, pts[i].s.m2 / n));
+      const y = yToScreen(pts[i].s.mean - sd);
+      if (i === 0) ctx.moveTo(pts[i].x, y); else ctx.lineTo(pts[i].x, y);
+    }
+    for (let i = pts.length - 1; i >= 0; i--) {
+      const n = 1 << pts[i].l;
+      const sd = Math.sqrt(Math.max(0, pts[i].s.m2 / n));
+      ctx.lineTo(pts[i].x, yToScreen(pts[i].s.mean + sd));
+    }
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  // Mean line
+  if (cfg.meanLine) {
+    ctx.strokeStyle = tierColor(0, 0.95);
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(pts[0].x, yToScreen(pts[0].s.mean));
+    for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, yToScreen(pts[i].s.mean));
+    ctx.stroke();
+  }
+}
+
+// ============================================================
+// Main loop: sample on a fixed cadence, render on rAF
+// ============================================================
+function frame(now) {
+  if (!cfg.paused) {
+    const interval = 1000 / cfg.rate;
+    let budget = 200; // cap per-frame ingest to keep the page responsive
+    while (now - lastTickTime >= interval && budget-- > 0) {
+      pyramid.push(gen());
+      lastTickTime += interval;
+    }
+    // Tab wake-up: if we're way behind, skip ahead without replaying history
+    if (now - lastTickTime > interval * 500) lastTickTime = now;
+  }
+  render();
+  requestAnimationFrame(frame);
+}
+
+// ============================================================
+// Controls
+// ============================================================
+function reset() {
+  if (gen && typeof gen.stop === 'function') gen.stop();
+  pyramid = new Pyramid(cfg.N);
+  gen = makeGenerator(cfg.source);
+  lastTickTime = performance.now();
+  chartStart = Date.now();
+}
+
+function bindControls() {
+  const $ = id => document.getElementById(id);
+  // Map slider position [0..100] to a log-scaled value in [min..max].
+  // Equal slider steps = equal ratio changes in value, which feels linear for quantities spanning orders of magnitude.
+  const logSlider = (pos, min, max) => min * Math.pow(max / min, pos / 100);
+  const applySourcePinning = () => {
+    const isLive = cfg.source.startsWith('fips_');
+    $('rate').disabled = isLive;
+    if (isLive) {
+      cfg.rate = 1;
+      $('rate-val').textContent = '1 Hz (FIPS)';
+    }
+  };
+  $('source').addEventListener('change', e => {
+    cfg.source = e.target.value;
+    $('source-desc').textContent = SOURCE_DESCS[cfg.source] || '';
+    applySourcePinning();
+    reset();
+  });
+  $('rate').addEventListener('input', e => {
+    cfg.rate = Math.round(logSlider(+e.target.value, 2, 200));
+    $('rate-val').textContent = cfg.rate + ' Hz';
+    reset();
+  });
+  $('n').addEventListener('input', e => {
+    cfg.N = Math.round(logSlider(+e.target.value, 20, 240));
+    $('n-val').textContent = cfg.N;
+    reset();
+  });
+  $('pause').addEventListener('click', () => {
+    cfg.paused = !cfg.paused;
+    $('pause').textContent = cfg.paused ? 'Resume' : 'Pause';
+    if (!cfg.paused) lastTickTime = performance.now();
+  });
+  $('reset').addEventListener('click', reset);
+  $('min-max').addEventListener('change', e => cfg.minMax = e.target.checked);
+  $('stddev').addEventListener('change', e => cfg.stddev = e.target.checked);
+  $('mean-line').addEventListener('change', e => cfg.meanLine = e.target.checked);
+  $('alpha-x').addEventListener('input', e => {
+    cfg.alphaX = +e.target.value / 100;
+    const v = cfg.alphaX;
+    $('alpha-x-val').textContent = v === 0 ? 'linear' : v === 1 ? 'log' : (v * 100).toFixed(0) + '%';
+  });
+  $('alpha-y').addEventListener('input', e => {
+    cfg.alphaY = +e.target.value / 100;
+    const v = cfg.alphaY;
+    $('alpha-y-val').textContent = v === 0 ? 'linear' : v === 1 ? 'log' : (v * 100).toFixed(0) + '%';
+  });
+  $('tier-bg').addEventListener('change', e => cfg.tierBg = e.target.checked);
+  $('show-grid').addEventListener('change', e => cfg.showGrid = e.target.checked);
+}
+
+window.addEventListener('resize', fitCanvas);
+bindControls();
+fitCanvas();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
