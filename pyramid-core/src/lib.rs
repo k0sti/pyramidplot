@@ -1,3 +1,4 @@
+pub mod buckets;
 pub mod pyramid;
 pub mod series;
 pub mod stats;
